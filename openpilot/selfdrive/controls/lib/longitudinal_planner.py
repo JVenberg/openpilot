@@ -10,7 +10,8 @@ from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
-from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
+from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource, \
+                                                                        get_T_FOLLOW, get_safe_obstacle_distance, get_stopped_equivalence_factor
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan, should_stop
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
@@ -23,6 +24,21 @@ J_CRUISE_BP = [0., 10.0, 25., 40.]
 A_CRUISE_MIN = -0.5
 A_FORCE_DECEL_MIN = -1.2  # unresponsive driver, soft disable
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
+
+# Launch assist: accel floor when pulling away from a stop behind a departing lead
+LAUNCH_ASSIST_ACCEL_BP = [0., 1.5, 3.0]
+LAUNCH_ASSIST_ACCEL_V = [1.0, 0.8, 0.0]
+LAUNCH_ASSIST_MIN_V_REL = 0.5  # m/s
+LAUNCH_ASSIST_GAP_MARGIN = 0.5  # m
+
+
+def get_launch_assist_accel(lead, v_ego, personality):
+  if not lead.status or v_ego >= LAUNCH_ASSIST_ACCEL_BP[-1] or lead.vLead - v_ego < LAUNCH_ASSIST_MIN_V_REL:
+    return None
+  desired_gap = get_safe_obstacle_distance(v_ego, get_T_FOLLOW(personality)) - get_stopped_equivalence_factor(lead.vLead)
+  if lead.dRel < desired_gap - LAUNCH_ASSIST_GAP_MARGIN:
+    return None
+  return float(np.interp(v_ego, LAUNCH_ASSIST_ACCEL_BP, LAUNCH_ASSIST_ACCEL_V))
 
 
 def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN):
@@ -112,6 +128,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     action_t =  self.CP.longitudinalActuatorDelay + DT_MDL
     output_a_target_mpc = get_accel_from_plan(self.v_desired_trajectory, self.a_desired_trajectory, CONTROL_N_T_IDX,
                                               action_t=action_t)
+    launch_accel = get_launch_assist_accel(sm['radarState'].leadOne, v_ego, sm['selfdriveState'].personality)
+    if launch_accel is not None and not reset_state:
+      output_a_target_mpc = max(output_a_target_mpc, launch_accel)
     output_should_stop_mpc = should_stop(v_ego, output_a_target_mpc)
     curve_offset = self.curve_speed.update(sm['modelV2'], sm['vehicleParameters'].roll)
     output_a_target_e2e = sm['modelV2'].action.desiredAcceleration + curve_offset

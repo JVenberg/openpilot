@@ -94,12 +94,19 @@ class Sim:
     T = np.array(ModelConstants.T_IDXS)
     v_model = 0. if self.sc.model_stop else self.v + 0.5
     model.modelV2.position.x = [float(x) for x in v_model * T]
+    model.modelV2.position.t = [float(t) for t in T]
     model.modelV2.velocity.x = [float(self.v)] + [float(v_model)] * (len(T) - 1)
     model.modelV2.acceleration.x = [0.] * len(T)
     model.modelV2.orientationRate.z = [0.] * len(T)
     model.modelV2.action.desiredAcceleration = -1.0 if self.sc.model_stop else float(self.a + 0.5)
     model.modelV2.action.shouldStop = self.sc.model_stop
     model.modelV2.meta.disengagePredictions.gasPressProbs = [1.] * 6
+    # model leads match the radar lead with zero accel, like the radar aLeadK above
+    leads = model.modelV2.init('leadsV3', 2)
+    for ml, prob in zip(leads, (1.0 if present else 0., 0.), strict=True):
+      ml.prob, ml.t = prob, list(ModelConstants.LEAD_T_IDXS)
+      ml.x, ml.v = [float(d)] * len(ModelConstants.LEAD_T_IDXS), [float(v_lead)] * len(ModelConstants.LEAD_T_IDXS)
+      ml.a = [0.] * len(ModelConstants.LEAD_T_IDXS)
 
     cs = messaging.new_message('carState')
     v_meas, a_meas = self.measured()
@@ -109,7 +116,9 @@ class Sim:
     ctl = messaging.new_message('controlsState')
     ctl.controlsState.longControlState = self.loc.long_control_state
     ss = messaging.new_message('selfdriveState')
-    ss.selfdriveState.experimentalMode, ss.selfdriveState.personality = self.sc.e2e, self.sc.personality
+    ss.selfdriveState.personality = self.sc.personality
+    if 'experimentalMode' in ss.selfdriveState.schema.fieldnames:  # removed upstream, where e2e is always a candidate
+      ss.selfdriveState.experimentalMode = self.sc.e2e
     ss.selfdriveState.enabled = True
     ccm = messaging.new_message('carControl')
     ccm.carControl.enabled = True
